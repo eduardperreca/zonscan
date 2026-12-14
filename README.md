@@ -33,7 +33,10 @@ appears nowhere in the project's own `build.zig.zon`.
 
 ## Install
 
-Requires Zig 0.17.1.
+Prebuilt binaries for Linux, macOS and Windows are on the
+[releases page](https://github.com/eduardperreca/zonscan/releases).
+
+To build from source (requires Zig 0.17.1):
 
 ```
 git clone https://github.com/eduardperreca/zonscan
