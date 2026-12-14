@@ -49,6 +49,9 @@ pub fn main(init: std.process.Init) !void {
     };
     walker.walk(root) catch |err| fatal("{s}/build.zig.zon: {t}", .{ root_path, err });
 
+    // git must fail on private or missing repos instead of asking for a password.
+    try init.environ_map.put("GIT_TERMINAL_PROMPT", "0");
+
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
 
@@ -62,7 +65,13 @@ pub fn main(init: std.process.Init) !void {
             try out.print("?  {s}  {s}  (source not recognized, skipped)\n", .{ dep.name, dep.url });
             continue;
         };
-        const vulns = queryOsv(arena, &client, query) catch |err| fatal("osv.dev query for {s} failed: {t}", .{ dep.name, err });
+        // OSV matches commits more completely than tag names (openssl-3.3.2:
+        // 6 advisories by tag, 21 by its commit), so look the commit up first.
+        const osv_query: Query = switch (query) {
+            .commit => query,
+            .tag => |t| if (tagCommit(arena, io, init.environ_map, t.repo, t.tag)) |c| .{ .commit = c } else query,
+        };
+        const vulns = queryOsv(arena, &client, osv_query) catch |err| fatal("osv.dev query for {s} failed: {t}", .{ dep.name, err });
         if (vulns.len == 0) continue;
 
         vulnerable += 1;
@@ -237,6 +246,35 @@ fn resolve(url: []const u8) ?Query {
     return null;
 }
 
+/// The commit a tag points to, from `git ls-remote`. Null if git is missing,
+/// the repo is unreachable, or the tag does not exist.
+fn tagCommit(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []const u8, tag: []const u8) ?[]const u8 {
+    // The repo comes from an untrusted manifest: only let git speak plain
+    // https, never transports like ext:: that run commands.
+    if (!mem.startsWith(u8, repo, "https://")) return null;
+    const ref = std.fmt.allocPrint(arena, "refs/tags/{s}", .{tag}) catch return null;
+    const peeled = std.fmt.allocPrint(arena, "{s}^{{}}", .{ref}) catch return null;
+    const res = std.process.run(arena, io, .{
+        .argv = &.{ "git", "ls-remote", "--", repo, ref, peeled },
+        .environ_map = env,
+    }) catch return null;
+    if (!res.term.success()) return null;
+    return parseLsRemote(res.stdout);
+}
+
+/// An annotated tag is listed twice: the tag object, then `^{}` with the
+/// commit it points to. A lightweight tag is listed once, as the commit.
+fn parseLsRemote(out: []const u8) ?[]const u8 {
+    var commit: ?[]const u8 = null;
+    var lines = mem.splitScalar(u8, out, '\n');
+    while (lines.next()) |line| {
+        const sha, const name = mem.cutScalar(u8, line, '\t') orelse continue;
+        if (!isCommitHash(sha)) continue;
+        if (commit == null or mem.endsWith(u8, name, "^{}")) commit = sha;
+    }
+    return commit;
+}
+
 fn revision(repo: []const u8, rev: []const u8) Query {
     if (isCommitHash(rev)) return .{ .commit = rev };
     return .{ .tag = .{ .repo = repo, .tag = rev } };
@@ -326,6 +364,17 @@ test resolve {
     try std.testing.expect(resolve("https://sndio.org/sndio-1.10.0.tar.gz") == null);
     try std.testing.expect(resolve("https://github.com/foo/bar/archive/refs/heads/main.tar.gz") == null);
     try std.testing.expect(resolve("git+https://github.com/foo/bar") == null);
+}
+
+test parseLsRemote {
+    try std.testing.expectEqualStrings("fb7fab9fa6f4869eaa8fbb97e0d593159f03ffe4", parseLsRemote(
+        "98b3bf1433f8f4a29e64ca8b9bd42c58d3d1b98a\trefs/tags/openssl-3.3.2\n" ++
+            "fb7fab9fa6f4869eaa8fbb97e0d593159f03ffe4\trefs/tags/openssl-3.3.2^{}\n",
+    ).?);
+    try std.testing.expectEqualStrings("da607da739fa6047df13e66a2af6b8bec7c2a498", parseLsRemote(
+        "da607da739fa6047df13e66a2af6b8bec7c2a498\trefs/tags/v1.3.2\n",
+    ).?);
+    try std.testing.expect(parseLsRemote("") == null);
 }
 
 test parseManifest {

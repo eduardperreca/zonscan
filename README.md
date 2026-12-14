@@ -56,6 +56,11 @@ of the tree into `zig-pkg/`, and zonscan follows each one's own
 `build.zig.zon` from there. Without it, only direct dependencies are checked
 and zonscan says how many it could not follow.
 
+When a dependency pins a tag, zonscan asks `git ls-remote` for the commit
+behind it and queries OSV by commit, which matches more advisories than the
+tag name does (OpenSSL 3.3.2: 6 by tag, 21 by commit). If `git` is not
+installed or the repository is unreachable, it falls back to the tag.
+
 Exit status is `0` when nothing is found, `1` when at least one dependency
 has a known vulnerability, and `2` on error, so it can gate a CI job:
 
