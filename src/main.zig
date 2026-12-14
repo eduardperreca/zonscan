@@ -47,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
         .io = io,
         .pkg_dir = root.openDir(io, "zig-pkg", .{}) catch null,
     };
-    walker.walk(root, "build.zig.zon") catch |err| fatal("{s}/build.zig.zon: {t}", .{ root_path, err });
+    walker.walk(root) catch |err| fatal("{s}/build.zig.zon: {t}", .{ root_path, err });
 
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
@@ -112,12 +112,12 @@ const Walker = struct {
     seen: std.StringHashMapUnmanaged(void) = .empty,
     not_fetched: usize = 0,
 
-    fn walk(w: *Walker, dir: Io.Dir, manifest: []const u8) !void {
-        const src = try dir.readFileAllocOptions(w.io, manifest, w.arena, .limited(1 << 20), .of(u8), 0);
+    fn walk(w: *Walker, dir: Io.Dir) !void {
+        const src = try dir.readFileAllocOptions(w.io, "build.zig.zon", w.arena, .limited(1 << 20), .of(u8), 0);
         for (try parseManifest(w.arena, src)) |entry| {
             if (entry.path) |p| {
                 const sub = dir.openDir(w.io, p, .{}) catch continue;
-                w.walk(sub, "build.zig.zon") catch {};
+                w.walk(sub) catch {};
                 continue;
             }
             const url = entry.url orelse continue;
@@ -134,7 +134,7 @@ const Walker = struct {
                 continue;
             };
             // A package without a manifest has no dependencies of its own.
-            w.walk(sub, "build.zig.zon") catch {};
+            w.walk(sub) catch {};
         }
     }
 };
@@ -199,50 +199,37 @@ const Query = union(enum) {
 /// Maps a dependency URL to the upstream repo and the tag or commit it pins.
 /// Returns null when the URL does not say which upstream revision it is.
 fn resolve(url: []const u8) ?Query {
-    if (mem.startsWith(u8, url, "git+")) {
+    if (mem.cutPrefix(u8, url, "git+")) |git_url| {
         // git+https://host/owner/repo[.git][?ref=REF][#COMMIT_OR_REF]
-        var rest = url[4..];
-        var fragment: []const u8 = "";
-        if (mem.indexOfScalar(u8, rest, '#')) |i| {
-            fragment = rest[i + 1 ..];
-            rest = rest[0..i];
-        }
-        var ref: []const u8 = "";
-        if (mem.indexOf(u8, rest, "?ref=")) |i| {
-            ref = rest[i + "?ref=".len ..];
-            rest = rest[0..i];
-        }
-        const repo = trimSuffix(rest, ".git");
-        if (fragment.len > 0) return revision(repo, fragment);
-        if (ref.len > 0) return revision(repo, ref);
-        return null;
+        const base, const fragment = mem.cutScalar(u8, git_url, '#') orelse .{ git_url, "" };
+        const repo_url, const ref = mem.cut(u8, base, "?ref=") orelse .{ base, "" };
+        const repo = mem.cutSuffix(u8, repo_url, ".git") orelse repo_url;
+        const rev = if (fragment.len > 0) fragment else ref;
+        return if (rev.len > 0) revision(repo, rev) else null;
     }
 
     // GitLab: https://host/group/project/-/archive/REF/project-REF.tar.gz
-    if (mem.indexOf(u8, url, "/-/archive/")) |i| {
-        const rest = url[i + "/-/archive/".len ..];
-        const end = mem.indexOfScalar(u8, rest, '/') orelse return null;
-        return revision(url[0..i], rest[0..end]);
+    if (mem.cut(u8, url, "/-/archive/")) |parts| {
+        const repo, const rest = parts;
+        const rev, _ = mem.cutScalar(u8, rest, '/') orelse return null;
+        return revision(repo, rev);
     }
 
     // GitHub and Gitea/Forgejo (Codeberg) archive and release URLs.
     inline for (.{ "https://github.com/", "https://codeberg.org/" }) |host| {
-        if (mem.startsWith(u8, url, host)) {
-            const path = url[host.len..];
+        if (mem.cutPrefix(u8, url, host)) |path| {
             const owner_end = mem.indexOfScalar(u8, path, '/') orelse return null;
             const repo_end = mem.indexOfScalarPos(u8, path, owner_end + 1, '/') orelse return null;
             const repo = url[0 .. host.len + repo_end];
             const tail = path[repo_end + 1 ..];
 
-            if (mem.startsWith(u8, tail, "archive/refs/tags/"))
-                return revision(repo, stripArchiveExt(tail["archive/refs/tags/".len..]));
+            if (mem.cutPrefix(u8, tail, "archive/refs/tags/")) |t| return revision(repo, stripArchiveExt(t));
             // refs/heads/BRANCH moves over time: no fixed revision to check.
             if (mem.startsWith(u8, tail, "archive/refs/")) return null;
-            if (mem.startsWith(u8, tail, "archive/"))
-                return revision(repo, stripArchiveExt(tail["archive/".len..]));
-            if (mem.startsWith(u8, tail, "releases/download/")) {
-                const t = tail["releases/download/".len..];
-                return revision(repo, t[0 .. mem.indexOfScalar(u8, t, '/') orelse return null]);
+            if (mem.cutPrefix(u8, tail, "archive/")) |t| return revision(repo, stripArchiveExt(t));
+            if (mem.cutPrefix(u8, tail, "releases/download/")) |t| {
+                const rev, _ = mem.cutScalar(u8, t, '/') orelse return null;
+                return revision(repo, rev);
             }
             return null;
         }
@@ -261,13 +248,9 @@ fn isCommitHash(s: []const u8) bool {
     return true;
 }
 
-fn trimSuffix(s: []const u8, suffix: []const u8) []const u8 {
-    return if (mem.endsWith(u8, s, suffix)) s[0 .. s.len - suffix.len] else s;
-}
-
 fn stripArchiveExt(s: []const u8) []const u8 {
     for ([_][]const u8{ ".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar", ".zip" }) |ext| {
-        if (mem.endsWith(u8, s, ext)) return s[0 .. s.len - ext.len];
+        if (mem.cutSuffix(u8, s, ext)) |base| return base;
     }
     return s;
 }
