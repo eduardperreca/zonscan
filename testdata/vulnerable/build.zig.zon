@@ -1,0 +1,11 @@
+.{
+    .name = .vulnerable,
+    .version = "0.0.0",
+    .dependencies = .{
+        .zlib = .{
+            .url = "https://github.com/madler/zlib/archive/refs/tags/v1.2.11.tar.gz",
+            .hash = "N-V-__8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        },
+    },
+    .paths = .{""},
+}

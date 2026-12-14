@@ -1,0 +1,37 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig build test
+      - name: Build
+        run: |
+          for t in x86_64-linux-musl aarch64-linux-musl x86_64-macos aarch64-macos x86_64-windows; do
+            zig build -Doptimize=ReleaseSafe -Dtarget=$t --prefix out/$t
+            if [ -f out/$t/bin/zonscan.exe ]; then
+              (cd out/$t/bin && zip -q ../../../zonscan-$t.zip zonscan.exe)
+            else
+              tar -czf zonscan-$t.tar.gz -C out/$t/bin zonscan
+            fi
+          done
+          sha256sum zonscan-* > SHA256SUMS
+      - name: Smoke test against osv.dev
+        run: |
+          set +e
+          out/x86_64-linux-musl/bin/zonscan testdata/vulnerable
+          test $? -eq 1
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes zonscan-* SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
