@@ -12,3 +12,15 @@ jobs:
           version: 0.17.1
       - run: zig build test
       - run: zig build
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - id: scan
+        uses: ./
+        continue-on-error: true
+        with:
+          path: testdata/vulnerable
+      - name: The vulnerable fixture must fail the scan
+        run: test "${{ steps.scan.outcome }}" = failure

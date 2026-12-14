@@ -1,0 +1,40 @@
+name: zonscan
+description: Check build.zig.zon dependencies for known vulnerabilities (OSV)
+branding:
+  icon: shield
+  color: orange
+
+inputs:
+  path:
+    description: Project directory containing build.zig.zon
+    default: "."
+  version:
+    description: zonscan release tag to download, or "latest"
+    default: latest
+
+runs:
+  using: composite
+  steps:
+    - name: Download zonscan
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) target=x86_64-linux-musl ;;
+          Linux-ARM64) target=aarch64-linux-musl ;;
+          macOS-X64) target=x86_64-macos ;;
+          macOS-ARM64) target=aarch64-macos ;;
+          *) echo "zonscan: no prebuilt binary for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 2 ;;
+        esac
+        if [ "$VERSION" = latest ]; then
+          url="https://github.com/eduardperreca/zonscan/releases/latest/download/zonscan-$target.tar.gz"
+        else
+          url="https://github.com/eduardperreca/zonscan/releases/download/$VERSION/zonscan-$target.tar.gz"
+        fi
+        curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP"
+    - name: Scan
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.path }}
+      run: '"$RUNNER_TEMP/zonscan" "$PROJECT"'

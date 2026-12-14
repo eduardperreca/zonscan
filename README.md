@@ -62,12 +62,20 @@ tag name does (OpenSSL 3.3.2: 6 by tag, 21 by commit). If `git` is not
 installed or the repository is unreachable, it falls back to the tag.
 
 Exit status is `0` when nothing is found, `1` when at least one dependency
-has a known vulnerability, and `2` on error, so it can gate a CI job:
+has a known vulnerability, and `2` on error, so it can gate a CI job.
+
+## GitHub Action
 
 ```yaml
+- uses: actions/checkout@v5
+- uses: mlugg/setup-zig@v2
 - run: zig build --fetch=all
-- run: zonscan
+- uses: eduardperreca/zonscan@v0
 ```
+
+The job fails when a dependency has a known vulnerability. Inputs: `path`
+(project directory, default `.`) and `version` (release tag, default
+`latest`). Runs on Linux and macOS runners.
 
 ## What it recognizes
 
